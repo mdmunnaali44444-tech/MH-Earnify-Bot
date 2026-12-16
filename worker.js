@@ -1,136 +1,295 @@
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+
     if (request.method === "GET" && url.pathname === "/") {
-      return new Response("👑 MH Earnify Bot is Running!", { headers: { "content-type": "text/plain; charset=UTF-8" } });
+      return new Response("👑 MH Earnify Bot is Running!");
     }
+
     if (request.method === "POST" && url.pathname === "/setup-webhook") {
-      if (request.headers.get("X-Setup-Secret") !== env.SETUP_SECRET) return new Response("Unauthorized", { status: 401 });
-      const webhookUrl = `${url.origin}/telegram-webhook`;
-      const result = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/setWebhook`, {
-        method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ url: webhookUrl, secret_token: env.SETUP_SECRET })
-      });
-      return new Response(await result.text(), { headers: { "content-type": "application/json" } });
+      if (request.headers.get("X-Setup-Secret") !== env.SETUP_SECRET) {
+        return new Response("Unauthorized", { status: 401 });
+      }
+
+      const result = await fetch(
+        `https://api.telegram.org/bot${env.BOT_TOKEN}/setWebhook`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            url: `${url.origin}/telegram-webhook`,
+            secret_token: env.SETUP_SECRET
+          })
+        }
+      );
+
+      return new Response(await result.text());
     }
+
     if (request.method === "POST" && url.pathname === "/telegram-webhook") {
-      if (request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.SETUP_SECRET) return new Response("Unauthorized", { status: 401 });
-      const update = await request.json();
+      if (
+        request.headers.get("X-Telegram-Bot-Api-Secret-Token") !==
+        env.SETUP_SECRET
+      ) {
+        return new Response("Unauthorized", { status: 401 });
+      }
 
-      if (update.message) {
-        const chatId = update.message.chat.id;
-        const text = update.message.text || "";
-        if (text === "/start" || text === "/start@MHEarnifyBot") {
-          const joined = await checkJoined(env, chatId);
-          if (!joined) {
-            await sendMessage(env, chatId, "👑 MH Earnify তে স্বাগতম!\n\n⚠️ বট ব্যবহার করতে প্রথমে আমাদের চ্যানেলে জয়েন করতে হবে।\n\nনিচে Join বাটনে চাপ দিয়ে জয়েন করো, তারপর ✅ চেক করো বাটনে চাপ দাও।", {
-              inline_keyboard: [
-                [{ text: "📢 Channel এ Join করুন", url: "https://t.me/MHearnig8090" }],
-                [{ text: "✅ আমি Join করেছি, চেক করুন", callback_data: "check_join" }]
-              ]
-            });
-          } else {
-            await sendMessage(env, chatId, "👑 Welcome to MH Earnify!\n\n💜 Earn • Grow • Win\n\nনিচের মেনু থেকে একটি অপশন বেছে নাও।", mainMenu());
-          }
-        } else {
-          // /start ছাড়া অন্য কমান্ডেও জয়েন চেক
-          const joined = await checkJoined(env, chatId);
-          if (!joined) {
-            await sendMessage(env, chatId, "⚠️ আগে চ্যানেলে জয়েন করো, তারপর বট ব্যবহার করতে পারবা।", {
-              inline_keyboard: [
-                [{ text: "📢 Channel এ Join করুন", url: "https://t.me/MHearnig8090" }],
-                [{ text: "✅ আমি Join করেছি, চেক করুন", callback_data: "check_join" }]
-              ]
-            });
+      if (!env.DB) {
+        return new Response("Database binding DB missing", { status: 500 });
+      }
+
+      try {
+        const update = await request.json();
+
+        if (update.message) {
+          const msg = update.message;
+          const chatId = msg.chat.id;
+          const userId = msg.from.id;
+          const text = msg.text || "";
+
+          if (text.startsWith("/start")) {
+            const joined = await checkJoined(env, userId);
+
+            if (!joined) {
+              await sendMessage(env, chatId,
+                "👑 MH Earnify তে স্বাগতম!\n\nপ্রথমে আমাদের চ্যানেলে Join করো।",
+                joinMenu()
+              );
+              return new Response("OK");
+            }
+
+            await registerUser(env, msg.from);
+
+            const user = await getUser(env, userId);
+
+            await sendMessage(
+              env,
+              chatId,
+              `👑 Welcome to MH Earnify!\n\nনাম: ${msg.from.first_name || "Member"}\nMember ID: ${user.telegram_id}\nAccount Status: ${user.status}\n\n💜 Earn • Grow • Win`,
+              mainMenu()
+            );
+
           } else if (text === "/balance") {
-            await sendMessage(env, chatId, "💰 তোমার ব্যালেন্স\n\nএটি ডেমো সংস্করণ।", mainMenu());
-          } else if (text === "/tasks") {
-            await sendMessage(env, chatId, "📋 Daily Tasks\n\nবর্তমানে কোনো যাচাইকৃত অর্থপ্রদত্ত কাজ চালু নেই।", mainMenu());
+            const joined = await checkJoined(env, userId);
+            if (!joined) {
+              await sendMessage(env, chatId, "আগে আমাদের চ্যানেলে Join করো।", joinMenu());
+              return new Response("OK");
+            }
+
+            const user = await getUser(env, userId);
+
+            if (!user) {
+              await sendMessage(env, chatId, "প্রথমে /start লিখে Registration করো।");
+            } else {
+              await sendMessage(
+                env,
+                chatId,
+                `💰 Your Balance\n\n${(user.balance_paisa / 100).toFixed(2)} টাকা\n\nTotal Earning: ${(user.total_earned_paisa / 100).toFixed(2)} টাকা`
+              );
+            }
+
           } else {
-            await sendMessage(env, chatId, "মেনু ব্যবহার করতে /start লিখো।", mainMenu());
+            await sendMessage(env, chatId, "মেনু দেখতে /start লিখো।", mainMenu());
           }
         }
-      }
 
-      if (update.callback_query) {
-        const query = update.callback_query;
-        const chatId = query.message.chat.id;
-        const data = query.data;
-        await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/answerCallbackQuery`, {
-          method: "POST", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ callback_query_id: query.id })
-        });
+        if (update.callback_query) {
+          const q = update.callback_query;
+          const userId = q.from.id;
+          const chatId = q.message.chat.id;
+          const data = q.data;
 
-        if (data === "check_join") {
-          const joined = await checkJoined(env, chatId);
-          if (joined) {
-            await sendMessage(env, chatId, "✅ ধন্যবাদ! জয়েন কনফার্ম হয়েছে।\n\n👑 Welcome to MH Earnify!\n\n💜 Earn • Grow • Win", mainMenu());
-          } else {
-            await sendMessage(env, chatId, "❌ তুমি এখনো চ্যানেলে জয়েন করো নাই!\n\nআগে Join করো, তারপর আবার চেক করো।", {
-              inline_keyboard: [
-                [{ text: "📢 Channel এ Join করুন", url: "https://t.me/MHearnig8090" }],
-                [{ text: "✅ আমি Join করেছি, চেক করুন", callback_data: "check_join" }]
-              ]
-            });
+          await fetch(
+            `https://api.telegram.org/bot${env.BOT_TOKEN}/answerCallbackQuery`,
+            {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ callback_query_id: q.id })
+            }
+          );
+
+          if (data === "check_join") {
+            const joined = await checkJoined(env, userId);
+
+            if (joined) {
+              await registerUser(env, q.from);
+              await sendMessage(env, chatId,
+                "✅ Channel Join Confirmed!\n\n👑 Welcome to MH Earnify!",
+                mainMenu()
+              );
+            } else {
+              await sendMessage(env, chatId,
+                "❌ আগে Channel Join করো।",
+                joinMenu()
+              );
+            }
+
+            return new Response("OK");
           }
-          return new Response("OK");
+
+          const joined = await checkJoined(env, userId);
+
+          if (!joined) {
+            await sendMessage(env, chatId, "আগে Channel Join করো।", joinMenu());
+            return new Response("OK");
+          }
+
+          const user = await getUser(env, userId);
+
+          if (!user) {
+            await registerUser(env, q.from);
+          }
+
+          if (data === "home") {
+            await sendMessage(env, chatId, "👑 MH Earnify Main Menu", mainMenu());
+
+          } else if (data === "balance") {
+            const u = await getUser(env, userId);
+            await sendMessage(
+              env,
+              chatId,
+              `💰 My Balance\n\nBalance: ${(u.balance_paisa / 100).toFixed(2)} টাকা\nTotal Earning: ${(u.total_earned_paisa / 100).toFixed(2)} টাকা`
+            );
+
+          } else if (data === "profile") {
+            const u = await getUser(env, userId);
+            await sendMessage(
+              env,
+              chatId,
+              `👤 My Account\n\nMember ID: ${u.telegram_id}\nName: ${u.first_name || "Member"}\nUsername: @${u.username || "Not set"}\nStatus: ${u.status}\nReferral Code: ${u.referral_code}`
+            );
+
+          } else if (data === "tasks") {
+            await sendMessage(env, chatId,
+              "📋 Daily Tasks\n\nএখনো Admin কোনো যাচাইকৃত Task চালু করেনি।"
+            );
+
+          } else if (data === "refer") {
+            const u = await getUser(env, userId);
+            await sendMessage(
+              env,
+              chatId,
+              `🎁 Refer & Earn\n\nYour Referral Code:\n${u.referral_code}\n\nReferral bonus এখনো চালু করা হয়নি।`
+            );
+
+          } else if (data === "withdraw") {
+            await sendMessage(env, chatId,
+              "💳 Withdraw\n\nনিরাপদ পেমেন্ট যাচাই সম্পন্ন না হওয়া পর্যন্ত Withdraw বন্ধ আছে।"
+            );
+
+          } else if (data === "history") {
+            const rows = await env.DB.prepare(
+              "SELECT type, amount_paisa, status, created_at FROM transactions WHERE telegram_id = ? ORDER BY id DESC LIMIT 10"
+            ).bind(userId).all();
+
+            const history = rows.results || [];
+
+            const output = history.length
+              ? history.map(x =>
+                  `${x.type}: ${(x.amount_paisa / 100).toFixed(2)} টাকা (${x.status})`
+                ).join("\n")
+              : "এখনো কোনো Transaction নেই।";
+
+            await sendMessage(env, chatId, `📊 Transaction History\n\n${output}`);
+          } else if (data === "support") {
+            await sendMessage(env, chatId,
+              "📞 MH Earnify Support\n\nসাহায্যের জন্য Admin-এর সঙ্গে যোগাযোগ করো।"
+            );
+          }
         }
 
-        // বাকি বাটনের জন্যেও জয়েন চেক
-        const joined = await checkJoined(env, chatId);
-        if (!joined) {
-          await sendMessage(env, chatId, "⚠️ আগে চ্যানেলে জয়েন করো!", {
-            inline_keyboard: [
-              [{ text: "📢 Channel এ Join করুন", url: "https://t.me/MHearnig8090" }],
-              [{ text: "✅ আমি Join করেছি, চেক করুন", callback_data: "check_join" }]
-            ]
-          });
-          return new Response("OK");
-        }
+        return new Response("OK");
 
-        const pages = {
-          balance: "💰 My Balance\n\nএটি ডেমো ব্যালেন্স। বাস্তব অর্থ নয়।",
-          tasks: "📋 Daily Tasks\n\nযাচাইকৃত কাজ এখনো চালু হয়নি।",
-          refer: "🎁 Refer & Earn\n\nরেফারেল গণনা ও বোনাস এখনো চালু হয়নি।",
-          withdraw: "💳 Withdraw\n\nবাস্তব উত্তোলন এখনো চালু হয়নি।",
-          history: "📊 Transaction History\n\nএখনো কোনো লেনদেন সংরক্ষিত নেই।",
-          profile: "👤 My Account\n\nতোমার অ্যাকাউন্ট তথ্যের জন্য ডেটাবেস সংযোগ প্রয়োজন।",
-          support: "📞 Support\n\nসাহায্যের জন্য অ্যাডমিনের সঙ্গে যোগাযোগ করো।"
-        };
-        if (data === "home") {
-          await sendMessage(env, chatId, "👑 MH Earnify\n\n💜 Earn • Grow • Win\n\nMain Menu", mainMenu());
-        } else if (pages[data]) {
-          await sendMessage(env, chatId, pages[data], { inline_keyboard: [[{ text: "🏠 Main Menu", callback_data: "home" }]] });
-        }
+      } catch (error) {
+        return new Response("Internal error", { status: 500 });
       }
-      return new Response("OK");
     }
+
     return new Response("Not Found", { status: 404 });
   }
 };
 
+async function registerUser(env, from) {
+  const id = from.id;
+  const code = `MH${id}`;
+
+  await env.DB.prepare(`
+    INSERT OR IGNORE INTO users
+    (telegram_id, username, first_name, referral_code, status)
+    VALUES (?, ?, ?, ?, 'pending')
+  `).bind(
+    id,
+    from.username || null,
+    from.first_name || null,
+    code
+  ).run();
+}
+
+async function getUser(env, id) {
+  return await env.DB.prepare(
+    "SELECT * FROM users WHERE telegram_id = ?"
+  ).bind(id).first();
+}
+
 async function checkJoined(env, userId) {
   try {
-    const res = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/getChatMember?chat_id=@MHearnig8090&user_id=${userId}`);
-    const data = await res.json();
+    const response = await fetch(
+      `https://api.telegram.org/bot${env.BOT_TOKEN}/getChatMember?chat_id=@MHearnig8090&user_id=${userId}`
+    );
+
+    const data = await response.json();
+
     if (!data.ok) return false;
-    const status = data.result.status;
-    return ["member", "administrator", "creator"].includes(status);
-  } catch { return false; }
+
+    return ["member", "administrator", "creator"].includes(
+      data.result.status
+    );
+  } catch {
+    return false;
+  }
+}
+
+function joinMenu() {
+  return {
+    inline_keyboard: [
+      [{ text: "📢 Join Channel", url: "https://t.me/MHearnig8090" }],
+      [{ text: "✅ Check Join", callback_data: "check_join" }]
+    ]
+  };
 }
 
 function mainMenu() {
-  return { inline_keyboard: [
-    [{ text: "💰 My Balance", callback_data: "balance" }, { text: "📋 Daily Tasks", callback_data: "tasks" }],
-    [{ text: "🎁 Refer & Earn", callback_data: "refer" }, { text: "💳 Withdraw", callback_data: "withdraw" }],
-    [{ text: "📊 History", callback_data: "history" }, { text: "👤 My Account", callback_data: "profile" }],
-    [{ text: "📞 Support", callback_data: "support" }]
-  ] };
+  return {
+    inline_keyboard: [
+      [
+        { text: "💰 My Balance", callback_data: "balance" },
+        { text: "📋 Daily Tasks", callback_data: "tasks" }
+      ],
+      [
+        { text: "🎁 Refer & Earn", callback_data: "refer" },
+        { text: "💳 Withdraw", callback_data: "withdraw" }
+      ],
+      [
+        { text: "📊 History", callback_data: "history" },
+        { text: "👤 My Account", callback_data: "profile" }
+      ],
+      [{ text: "📞 Support", callback_data: "support" }]
+    ]
+  };
 }
 
 async function sendMessage(env, chatId, text, keyboard) {
-  return fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ chat_id: chatId, text, reply_markup: keyboard })
-  });
+  const body = { chat_id: chatId, text };
+
+  if (keyboard) body.reply_markup = keyboard;
+
+  return await fetch(
+    `https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body)
+    }
+  );
 }
